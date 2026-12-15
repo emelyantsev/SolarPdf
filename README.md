@@ -4,7 +4,7 @@ SolarPdf is a cross-platform PDF editor and viewer for Windows, Linux, and macOS
 
 | Start page | Search after OCR |
 | --- | --- |
-| ![SolarPdf start tab with recent documents in the light theme](docs/screenshots/start.png) | ![Search highlights text recognized by Tesseract on a scanned page](docs/screenshots/ocr.png) |
+| ![SolarPdf start tab with recent documents in the light theme](docs/screenshots/start-page.png) | ![Search highlights text recognized by Tesseract on a scanned page](docs/screenshots/ocr.png) |
 
 | PDF object inspector | In-place text editing |
 | --- | --- |
