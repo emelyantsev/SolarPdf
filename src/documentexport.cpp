@@ -1,5 +1,6 @@
 #include "documentexport.h"
 #include "pdfdocument.h"
+#include "documentpath.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -118,8 +119,8 @@ void exportText(const PdfDocument &source, QWidget *parent)
     if (path.isEmpty())
         return;
     const QFileInfo target(path);
-    if (target.absoluteFilePath().compare(sourceFile.absoluteFilePath(), Qt::CaseInsensitive) == 0 ||
-        (target.exists() && target.canonicalFilePath().compare(sourceFile.canonicalFilePath(), Qt::CaseInsensitive) == 0)) {
+    if (sameDocumentPath(target.absoluteFilePath(), sourceFile.absoluteFilePath()) ||
+        (target.exists() && sameDocumentPath(target.canonicalFilePath(), sourceFile.canonicalFilePath()))) {
         QMessageBox::warning(parent, title, tr("Choose a different name to preserve the original PDF."));
         return;
     }

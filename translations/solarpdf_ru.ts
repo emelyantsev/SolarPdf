@@ -123,5 +123,41 @@
         <message><source>Unsaved Changes</source><translation>Несохранённые изменения</translation></message>
         <message><source>This PDF is already open in another tab.</source><translation>Этот PDF уже открыт в другой вкладке.</translation></message>
         <message><source>Could not save the PDF.</source><translation>Не удалось сохранить PDF.</translation></message>
+        <message><source>Print…</source><translation>Печать…</translation></message>
+        <message><source>Printing page %1…</source><translation>Печать страницы %1…</translation></message>
+        <message><source>Could not start the print job.</source><translation>Не удалось запустить печать.</translation></message>
+        <message><source>Could not print page %1.</source><translation>Не удалось напечатать страницу %1.</translation></message>
+        <message><source>Could not finish the print job.</source><translation>Не удалось завершить печать.</translation></message>
+        <message><source>No printers are available.</source><translation>Нет доступных принтеров.</translation></message>
+        <message><source>No pages were selected for printing.</source><translation>Не выбраны страницы для печати.</translation></message>
+        <message><source>Presentation Mode</source><translation>Режим презентации</translation></message>
+        <message><source>Correct OCR Text…</source><translation>Исправить распознанный текст…</translation></message>
+        <message><source>Add Text Here…</source><translation>Добавить текст здесь…</translation></message>
+        <message><source>This changes searchable text on the scan.</source><translation>Изменится текст для поиска и копирования на скане.</translation></message>
+        <message><source>Original font</source><translation>Исходный шрифт</translation></message>
+        <message><source>Original font (%1)</source><translation>Исходный шрифт (%1)</translation></message>
+        <message><source>Choose Color…</source><translation>Выбрать цвет…</translation></message>
+        <message><source>Font</source><translation>Шрифт</translation></message>
+        <message><source>Size (pt)</source><translation>Размер (пт)</translation></message>
+        <message><source>Text added</source><translation>Текст добавлен</translation></message>
+        <message><source>OCR text corrected</source><translation>Распознанный текст исправлен</translation></message>
+        <message><source>Enter a single line of text.</source><translation>Введите одну строку текста.</translation></message>
+        <message><source>Move Text</source><translation>Переместить текст</translation></message>
+        <message><source>Replace Scan Text</source><translation>Заменить текст на скане</translation></message>
+        <message><source>Select and drag visible text. Double-click to edit.</source><translation>Выделите и перетащите видимый текст. Двойной щелчок открывает редактор.</translation></message>
+        <message><source>Drag around the scan text, leaving a narrow background margin.</source><translation>Обведите текст на скане, оставив по краям немного фона.</translation></message>
+        <message><source>Scan text replaced</source><translation>Текст на скане заменён</translation></message>
+        <message><source>Scan edit preview</source><translation>Предпросмотр правки скана</translation></message>
+        <message><source>Before</source><translation>До</translation></message>
+        <message><source>After</source><translation>После</translation></message>
+        <message><source>Text used for clipping cannot be moved.</source><translation>Текст, используемый для обрезки, переместить нельзя.</translation></message>
+        <message><source>Select a region inside one opaque scan image, with some background around the text.</source><translation>Выделите область внутри одного непрозрачного изображения скана и оставьте немного фона вокруг текста.</translation></message>
+        <message><source>Select whole OCR words before replacing the scan text.</source><translation>Выделите целые распознанные слова перед заменой текста на скане.</translation></message>
+        <message><source>Text Editing</source><translation>Редактирование текста</translation></message>
+        <message><source>Double-click to edit. Drag text to move it. Drag around scan text to replace it.</source><translation>Двойной щелчок редактирует текст. Перетащите текст, чтобы переместить его. Обведите надпись на скане, чтобы заменить её.</translation></message>
+        <message><source>Searchable text</source><translation>Текст для поиска</translation></message>
+        <message><source>Color</source><translation>Цвет</translation></message>
+        <message><source>Apply</source><translation>Применить</translation></message>
+        <message><source>Back to Editing</source><translation>Вернуться к правке</translation></message>
     </context>
 </TS>

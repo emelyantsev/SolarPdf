@@ -1,4 +1,6 @@
 #include "pdfdocument.h"
+#include "platformfont.h"
+#include <QRawFont>
 
 #include <QCoreApplication>
 #include <limits>
@@ -256,12 +258,18 @@ bool PdfDocument::addTextLayer(int index, const QSize &imageSize, const QList<Oc
 
     // The selected OCR languages use Latin and Cyrillic.
     if (!ocrFont_) {
-        QFile fontFile(qEnvironmentVariable("WINDIR", "C:/Windows") + QStringLiteral("/Fonts/arial.ttf"));
-        if (!fontFile.open(QIODevice::ReadOnly))
-            return false;
-        const QByteArray data = fontFile.readAll();
-        ocrFont_ = FPDFText_LoadFont(document_, reinterpret_cast<const uint8_t *>(data.constData()),
-                                     data.size(), FPDF_FONT_TRUETYPE, true);
+        for (const auto &family : fallbackFontFamilies(FontFamily::Sans)) {
+            const QByteArray data = systemFontData(family, false, false, FontFamily::Sans);
+            if (data.isEmpty())
+                continue;
+            const QRawFont raw(data, 16, QFont::PreferNoHinting);
+            if (!raw.isValid() || !raw.supportsCharacter('A') || !raw.supportsCharacter(U'Я'))
+                continue;
+            ocrFont_ = FPDFText_LoadFont(document_, reinterpret_cast<const uint8_t *>(data.constData()),
+                                         data.size(), FPDF_FONT_TRUETYPE, true);
+            if (ocrFont_)
+                break;
+        }
         if (!ocrFont_)
             return false;
     }

@@ -1,5 +1,7 @@
 #include "pdfdocument.h"
+#include "documentpath.h"
 #include "documentexport.h"
+#include "documentprint.h"
 #include "objectinspector.h"
 #include "viewerstyle.h"
 #include "welcomepage.h"
@@ -9,12 +11,15 @@
 #include <QMimeData>
 #include <QTimer>
 #include <QSaveFile>
+#include <QTextLayout>
 #include <algorithm>
 #include <cmath>
 #include <functional>
 #include <limits>
 #include <utility>
+#ifdef Q_OS_WIN
 #include <windows.h>
+#endif
 
 namespace {
 constexpr int FitPage = 0;
@@ -26,9 +31,14 @@ QString uiText(const char *source)
     return QCoreApplication::translate("SolarPdf", source);
 }
 
-bool leftControlHeld(const QWheelEvent &event)
+bool zoomModifierHeld(const QWheelEvent &event)
 {
+#ifdef Q_OS_WIN
     return event.modifiers().testFlag(Qt::ControlModifier) && (GetKeyState(VK_LCONTROL) & 0x8000);
+#else
+    // Qt maps its primary shortcut modifier to Command on macOS.
+    return event.modifiers().testFlag(Qt::ControlModifier);
+#endif
 }
 
 class DocumentView : public QAbstractScrollArea
@@ -63,6 +73,123 @@ public:
     int count() const { return document_->pageCount(); }
     const PdfDocument &document() const { return *document_; }
     int zoom() const { return zoom_; }
+    std::function<void(int, int, QPointF)> editTextAt;
+    std::function<void(int, int, QPointF)> moveTextAt;
+    std::function<void(int, QRectF)> replaceScanAt;
+
+    void setTextTool(bool enabled)
+    {
+        if (textTool_ == enabled)
+            return;
+        textTool_ = enabled;
+        if (!enabled)
+            closeInlineEditor();
+        toolPage_ = -1;
+        selectedTextPage_ = -1;
+        if (toolBand_)
+            toolBand_->hide();
+        viewport()->setCursor(enabled ? Qt::CrossCursor : Qt::ArrowCursor);
+        viewport()->update();
+    }
+    void showInlineEditor(int page, QRectF bounds, QLineEdit *field, QWidget *controls,
+                          double pointSize, std::optional<QPointF> caret)
+    {
+        closeInlineEditor();
+        editorPage_ = page;
+        editorBounds_ = bounds;
+        editorField_ = field;
+        editorControls_ = controls;
+        editorPointSize_ = pointSize;
+        connect(field, &QLineEdit::textChanged, this, [this] { positionInlineEditor(); });
+        for (auto *widget : {static_cast<QWidget *>(field), controls}) {
+            auto *cancel = new QShortcut(QKeySequence(Qt::Key_Escape), widget);
+            cancel->setContext(Qt::WidgetWithChildrenShortcut);
+            connect(cancel, &QShortcut::activated, this, [this] { closeInlineEditor(); });
+        }
+        const int row = continuous_ ? page : 0;
+        if (row >= 0 && row < pages_.size()) {
+            const QRect target = pageRect(row);
+            const QPoint anchor(qRound(target.x() + bounds.center().x() * target.width()),
+                                qRound(target.y() + bounds.center().y() * target.height()));
+            if (!viewport()->rect().contains(anchor)) {
+                horizontalScrollBar()->setValue(horizontalScrollBar()->value() + anchor.x() - viewport()->width() / 2);
+                verticalScrollBar()->setValue(scrollValue(scrollOffset() + anchor.y() - viewport()->height() / 2));
+            }
+        }
+        positionInlineEditor();
+        field->setFocus();
+        if (caret && bounds.width() > 0 && !field->text().isEmpty()) {
+            const double fraction = qBound(0.0, (caret->x() - bounds.left()) / bounds.width(), 1.0);
+            QTextLayout textLayout(field->text(), field->font());
+            textLayout.beginLayout();
+            auto line = textLayout.createLine();
+            if (line.isValid()) {
+                line.setLineWidth(100000);
+                field->setCursorPosition(line.xToCursor(fraction * line.naturalTextWidth()));
+            }
+            textLayout.endLayout();
+        } else if (!field->text().isEmpty()) {
+            field->selectAll();
+        }
+    }
+
+    void closeInlineEditor()
+    {
+        if (!editorField_)
+            return;
+        auto *focus = QApplication::focusWidget();
+        const bool focused = editorField_->hasFocus() || editorControls_->isAncestorOf(focus) ||
+            (editorPreviewControls_ && editorPreviewControls_->isAncestorOf(focus));
+        closeInlineScanPreview();
+        for (auto *widget : {static_cast<QWidget *>(editorField_), editorControls_}) {
+            widget->hide();
+            widget->deleteLater();
+        }
+        editorField_ = nullptr;
+        editorControls_ = nullptr;
+        if (focused)
+            setFocus();
+    }
+
+    void showInlineScanPreview(const QImage &patch, std::function<void()> apply)
+    {
+        if (!editorField_)
+            return;
+        closeInlineScanPreview();
+        editorPreview_ = new QLabel(viewport());
+        editorPreview_->setObjectName(QStringLiteral("inlineScanPreview"));
+        editorPreview_->setPixmap(QPixmap::fromImage(patch));
+        editorPreview_->setScaledContents(true);
+        editorPreviewControls_ = new QFrame(viewport());
+        editorPreviewControls_->setFrameShape(QFrame::StyledPanel);
+        editorPreviewControls_->setAutoFillBackground(true);
+        auto *bar = new QHBoxLayout(editorPreviewControls_);
+        bar->setContentsMargins(4, 3, 4, 3);
+        bar->addWidget(new QLabel(uiText("Scan edit preview"), editorPreviewControls_));
+        auto *applyButton = new QPushButton(uiText("Apply"), editorPreviewControls_);
+        auto *back = new QPushButton(uiText("Back to Editing"), editorPreviewControls_);
+        bar->addWidget(applyButton);
+        bar->addWidget(back);
+        connect(applyButton, &QPushButton::clicked, editorPreviewControls_, std::move(apply));
+        auto editAgain = [this] {
+            closeInlineScanPreview();
+            positionInlineEditor();
+            editorField_->setFocus();
+        };
+        connect(back, &QPushButton::clicked, editorPreviewControls_, editAgain);
+        auto *escape = new QShortcut(QKeySequence(Qt::Key_Escape), editorPreviewControls_);
+        escape->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(escape, &QShortcut::activated, editorPreviewControls_, editAgain);
+        positionInlineEditor();
+        applyButton->setFocus();
+    }
+
+    void setInlinePointSize(double points)
+    {
+        editorPointSize_ = points;
+        positionInlineEditor();
+    }
+
     bool hasUnsavedEdits() const { return unsavedEdits_; }
     bool canUndoEdit() const { return bool(undoDocument_); }
 
@@ -200,7 +327,18 @@ protected:
             QAbstractScrollArea::mousePressEvent(event);
             return;
         }
+        if (editorField_) {
+            if (!editorPreview_)
+                editorField_->setFocus();
+            event->accept();
+            return;
+        }
         setFocus();
+        if (textTool_) {
+            beginTextTool(event->position().toPoint(), event->modifiers().testFlag(Qt::ShiftModifier));
+            event->accept();
+            return;
+        }
         dragPoint_ = pressPoint_ = event->position().toPoint();
         anchor_ = textAt(pressPoint_, false);
         extent_ = anchor_;
@@ -214,6 +352,12 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override
     {
         dragPoint_ = event->position().toPoint();
+        if (textTool_) {
+            if (event->buttons().testFlag(Qt::LeftButton))
+                updateTextTool(dragPoint_);
+            event->accept();
+            return;
+        }
         if (dragging_ && event->buttons().testFlag(Qt::LeftButton)) {
             if (selectionActive_ || (pressPoint_ - dragPoint_).manhattanLength() >= QApplication::startDragDistance()) {
                 extendSelection(clampedPointer(dragPoint_));
@@ -233,6 +377,11 @@ protected:
     void mouseReleaseEvent(QMouseEvent *event) override
     {
         if (event->button() == Qt::LeftButton) {
+            if (textTool_) {
+                finishTextTool(event->position().toPoint());
+                event->accept();
+                return;
+            }
             if (dragging_ && (selectionActive_ ||
                 (pressPoint_ - event->position().toPoint()).manhattanLength() >= QApplication::startDragDistance()))
                 extendSelection(clampedPointer(event->position().toPoint()));
@@ -244,13 +393,51 @@ protected:
         QAbstractScrollArea::mouseReleaseEvent(event);
     }
 
+    void mouseDoubleClickEvent(QMouseEvent *event) override
+    {
+        if (textTool_ && !editorField_ && event->button() == Qt::LeftButton && editTextAt) {
+            beginTextTool(event->position().toPoint(), false);
+            if (toolPage_ >= 0) {
+                const int page = std::exchange(toolPage_, -1);
+                const int index = toolMovesText_ ? selectedTextIndex_ : toolOcrIndex_;
+                editTextAt(page, index, toolPosition(event->position().toPoint()));
+                event->accept();
+                return;
+            }
+        }
+        QAbstractScrollArea::mouseDoubleClickEvent(event);
+    }
+
     void contextMenuEvent(QContextMenuEvent *event) override
     {
-        if (!hasSelection())
-            return;
         QMenu menu(this);
-        menu.addAction(uiText("Copy Text"), this, [this] { copySelection(); }, QKeySequence::Copy);
-        menu.exec(event->globalPos());
+        if (hasSelection())
+            menu.addAction(uiText("Copy Text"), this, [this] { copySelection(); }, QKeySequence::Copy);
+        if (editTextAt && !pages_.isEmpty() && !window()->isFullScreen()) {
+            const QPoint point = viewport()->mapFromGlobal(event->globalPos());
+            const int row = continuous_ ? pageAt(scrollOffset() + point.y()) : 0;
+            const QRect target = pageRect(row);
+            if (target.contains(point)) {
+                const int page = continuous_ ? row : page_;
+                const QPointF position(double(point.x() - target.x()) / target.width(),
+                                       double(point.y() - target.y()) / target.height());
+                int visible = -1, invisible = -1;
+                for (const auto &object : document_->pageObjects(page)) {
+                    if (object.kind == PdfObjectKind::Text && object.pageObjectIndex >= 0 &&
+                        object.outline.containsPoint(position, Qt::OddEvenFill))
+                        (object.invisibleText ? invisible : visible) = object.pageObjectIndex;
+                }
+                if (!menu.isEmpty())
+                    menu.addSeparator();
+                if (visible >= 0)
+                    menu.addAction(uiText("Edit Text…"), this, [=] { editTextAt(page, visible, position); });
+                if (invisible >= 0)
+                    menu.addAction(uiText("Correct OCR Text…"), this, [=] { editTextAt(page, invisible, position); });
+                menu.addAction(uiText("Add Text Here…"), this, [=] { editTextAt(page, -1, position); });
+            }
+        }
+        if (!menu.isEmpty())
+            menu.exec(event->globalPos());
     }
 
     void resizeEvent(QResizeEvent *event) override
@@ -268,12 +455,13 @@ protected:
                 pageChanged_();
             }
         }
+        positionInlineEditor();
         viewport()->update();
     }
 
     void wheelEvent(QWheelEvent *event) override
     {
-        if (leftControlHeld(*event)) {
+        if (zoomModifierHeld(*event)) {
             const int angle = event->angleDelta().y();
             const int step = angle ? 120 : 40;
             const int delta = angle ? angle : event->pixelDelta().y();
@@ -332,13 +520,185 @@ protected:
                 drawTextHighlights(painter, index, target);
                 if (index == objectPage_)
                     paintObjectOutline(painter, target);
+                if (index == selectedTextPage_ && textTool_) {
+                    const QTransform transform(target.width(), 0, 0, target.height(), target.x(), target.y());
+                    painter.setPen(QPen(palette().highlight().color(), 2));
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawPolygon(transform.map(selectedTextOutline_));
+                }
             }
         }
     }
 
 private:
+    void closeInlineScanPreview()
+    {
+        if (!editorPreview_)
+            return;
+        editorPreview_->hide();
+        editorPreviewControls_->hide();
+        editorPreview_->deleteLater();
+        editorPreviewControls_->deleteLater();
+        editorPreview_ = nullptr;
+        editorPreviewControls_ = nullptr;
+    }
+
+    void positionInlineEditor()
+    {
+        if (!editorField_ || pages_.isEmpty())
+            return;
+        const int row = continuous_ ? editorPage_ : 0;
+        if (row < 0 || row >= pages_.size())
+            return;
+        const QRect target = pageRect(row);
+        const QRect area = viewport()->rect().adjusted(2, 2, -2, -2);
+        const QTransform map(target.width(), 0, 0, target.height(), target.x(), target.y());
+        const QRect anchor = map.mapRect(editorBounds_).toAlignedRect();
+        if ((!continuous_ && editorPage_ != page_) || !area.intersects(anchor) || area.isEmpty()) {
+            editorField_->hide();
+            editorControls_->hide();
+            if (editorPreview_) {
+                editorPreview_->hide();
+                editorPreviewControls_->hide();
+            }
+            return;
+        }
+        if (editorPreview_) {
+            editorField_->hide();
+            editorControls_->hide();
+            editorPreview_->setGeometry(anchor);
+            editorPreview_->show();
+            editorPreview_->raise();
+            placeEditorControls(*editorPreviewControls_, anchor, area);
+            return;
+        }
+        const double height = document_->pageSize(editorPage_).height();
+        QFont font = editorField_->font();
+        font.setPixelSize(qBound(11, qRound(editorPointSize_ * target.height() / qMax(1.0, height)), 96));
+        if (font != editorField_->font())
+            editorField_->setFont(font);
+        const QSize hints = editorField_->sizeHint();
+        const int fieldWidth = qMin(area.width(), qMax(anchor.width() + 6,
+            qMax(100, editorField_->fontMetrics().horizontalAdvance(editorField_->text()) + 18)));
+        const int fieldHeight = qMin(area.height(), qMax(anchor.height() + 4, hints.height()));
+        const int x = qBound(area.left(), anchor.left() - 3, area.right() - fieldWidth + 1);
+        const int y = qBound(area.top(), anchor.center().y() - fieldHeight / 2, area.bottom() - fieldHeight + 1);
+        editorField_->setGeometry(x, y, fieldWidth, fieldHeight);
+        placeEditorControls(*editorControls_, editorField_->geometry(), area);
+        editorField_->show();
+        editorField_->raise();
+    }
+
+    void placeEditorControls(QWidget &controls, const QRect &anchor, const QRect &area)
+    {
+        const QSize size = controls.sizeHint().boundedTo(area.size());
+        const int x = qBound(area.left(), anchor.left(), area.right() - size.width() + 1);
+        const int lower = anchor.bottom() + 4;
+        const int y = lower + size.height() <= area.bottom() + 1 ? lower
+            : qBound(area.top(), anchor.top() - size.height() - 3, area.bottom() - size.height() + 1);
+        controls.setGeometry(QRect(QPoint(x, y), size));
+        controls.show();
+        controls.raise();
+    }
+
+    QPointF toolPosition(QPoint p) const
+    {
+        return {qBound(0.0, double(p.x() - toolTarget_.x()) / toolTarget_.width(), 1.0),
+                qBound(0.0, double(p.y() - toolTarget_.y()) / toolTarget_.height(), 1.0)};
+    }
+
+    void beginTextTool(QPoint point, bool selectRegion)
+    {
+        toolMovesText_ = false;
+        toolOcrIndex_ = -1;
+        selectedTextPage_ = -1;
+        toolPage_ = -1;
+        viewport()->update();
+        if (pages_.isEmpty())
+            return;
+        const int row = continuous_ ? pageAt(scrollOffset() + point.y()) : 0;
+        toolTarget_ = pageRect(row);
+        if (!toolTarget_.contains(point))
+            return;
+        toolPage_ = continuous_ ? row : page_;
+        toolStart_ = point;
+        if (!selectRegion) {
+            const auto position = toolPosition(point);
+            for (const auto &entry : document_->pageObjects(toolPage_)) {
+                if (entry.kind != PdfObjectKind::Text || entry.pageObjectIndex < 0 ||
+                    !entry.outline.containsPoint(position, Qt::OddEvenFill))
+                    continue;
+                if (entry.invisibleText) {
+                    toolOcrIndex_ = entry.pageObjectIndex;
+                } else {
+                    toolMovesText_ = true;
+                    selectedTextPage_ = toolPage_;
+                    selectedTextOutline_ = entry.outline;
+                    selectedTextIndex_ = entry.pageObjectIndex;
+                }
+            }
+        }
+        if (toolPage_ >= 0 && !toolBand_)
+            toolBand_ = new QRubberBand(QRubberBand::Rectangle, viewport());
+    }
+
+    void updateTextTool(QPoint point)
+    {
+        if (toolPage_ < 0 || (point - toolStart_).manhattanLength() < QApplication::startDragDistance()) {
+            if (toolBand_)
+                toolBand_->hide();
+            return;
+        }
+        QRect box = QRect(toolStart_, point).normalized().intersected(toolTarget_);
+        if (toolMovesText_) {
+            const QTransform transform(toolTarget_.width(), 0, 0, toolTarget_.height(),
+                                       toolTarget_.x(), toolTarget_.y());
+            box = transform.map(selectedTextOutline_).boundingRect().translated(point - toolStart_).toAlignedRect();
+        }
+        toolBand_->setGeometry(box);
+        toolBand_->show();
+    }
+
+    void finishTextTool(QPoint point)
+    {
+        if (toolBand_)
+            toolBand_->hide();
+        const int page = std::exchange(toolPage_, -1);
+        if (page < 0 || (point - toolStart_).manhattanLength() < QApplication::startDragDistance())
+            return;
+        const int row = continuous_ ? page : 0;
+        if (row >= pages_.size() || pageRect(row) != toolTarget_ || (!continuous_ && page != page_))
+            return;
+        const QPointF start = toolPosition(toolStart_);
+        const QPointF end = toolPosition(point);
+        if (!toolMovesText_ && replaceScanAt) {
+            const auto region = QRectF(start, end).normalized();
+            if (region.width() * toolTarget_.width() >= 4 && region.height() * toolTarget_.height() >= 4)
+                replaceScanAt(page, region);
+        } else if (toolMovesText_ && selectedTextPage_ == page && moveTextAt && toolTarget_.contains(point)) {
+            const auto delta = end - start;
+            if (QRectF(0, 0, 1, 1).contains(selectedTextOutline_.boundingRect().translated(delta))) {
+                const int index = selectedTextIndex_;
+                moveTextAt(page, index, delta);
+                for (const auto &entry : document_->pageObjects(page)) {
+                    if (entry.pageObjectIndex == index && entry.kind == PdfObjectKind::Text) {
+                        selectedTextPage_ = page;
+                        selectedTextOutline_ = entry.outline;
+                        break;
+                    }
+                }
+                viewport()->update();
+            }
+        }
+    }
+
     void resetDocument(std::unique_ptr<PdfDocument> next)
     {
+        closeInlineEditor();
+        selectedTextPage_ = -1;
+        toolPage_ = -1;
+        if (toolBand_)
+            toolBand_->hide();
         textPages_.clear();
         cache_.clear();
         dragScroll_.stop();
@@ -603,6 +963,7 @@ private:
             ? pages_[selected].top - Margin + qMin<qint64>(withinPage, pages_[selected].size.height() - 1)
             : (keepOffset ? oldOffset : 0);
         verticalScrollBar()->setValue(scrollValue(offset));
+        positionInlineEditor();
         viewport()->update();
     }
 
@@ -665,6 +1026,23 @@ private:
     bool dragging_ = false;
     bool selectionActive_ = false;
     bool searchHighlightVisible_ = false;
+    bool textTool_ = false;
+    bool toolMovesText_ = false;
+    int toolOcrIndex_ = -1;
+    int editorPage_ = -1;
+    QRectF editorBounds_;
+    double editorPointSize_ = 12;
+    QLineEdit *editorField_ = nullptr;
+    QWidget *editorControls_ = nullptr;
+    QLabel *editorPreview_ = nullptr;
+    QFrame *editorPreviewControls_ = nullptr;
+    QRubberBand *toolBand_ = nullptr;
+    int toolPage_ = -1;
+    QRect toolTarget_;
+    QPoint toolStart_;
+    int selectedTextPage_ = -1;
+    int selectedTextIndex_ = -1;
+    QPolygonF selectedTextOutline_;
     QPolygonF objectOutline_;
     int objectPage_ = -1;
     QList<PageLayout> pages_;
@@ -688,6 +1066,9 @@ public:
         setWindowTitle(QCoreApplication::applicationName() + QStringLiteral("[*]"));
         resize(1120, 780);
         setMinimumSize(680, 440);
+        restoreGeometry(settings_.value("window/geometry").toByteArray());
+        if (settings_.value("window/minimized", false).toBool())
+            setWindowState(windowState() | Qt::WindowMinimized);
         setAcceptDrops(true);
 
         auto *fileMenu = menuBar()->addMenu(QString());
@@ -734,6 +1115,12 @@ public:
                 saveDocument(*view, true);
         }, QKeySequence::SaveAs);
         localize(saveAs_, &QAction::setText, "Save As…");
+        fileMenu->addSeparator();
+        print_ = fileMenu->addAction(QString(), this, [this] {
+            if (const auto *view = current())
+                printDocument(view->document(), view->page(), this);
+        }, QKeySequence::Print);
+        localize(print_, &QAction::setText, "Print…");
         auto *editMenu = menuBar()->addMenu(QString());
         localize(editMenu, &QMenu::setTitle, "Edit");
         undoEdit_ = editMenu->addAction(QString(), this, [this] {
@@ -760,6 +1147,23 @@ public:
 
         auto *viewMenu = menuBar()->addMenu(QString());
         localize(viewMenu, &QMenu::setTitle, "View");
+        presentation_ = viewMenu->addAction(QString());
+        addAction(presentation_);
+        localize(presentation_, &QAction::setText, "Presentation Mode");
+        presentation_->setCheckable(true);
+        presentation_->setShortcut(QKeySequence(Qt::Key_F11));
+        connect(presentation_, &QAction::triggered, this, [this](bool enabled) { setPresentation(enabled); });
+        exitPresentation_ = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+        exitPresentation_->setEnabled(false);
+        connect(exitPresentation_, &QShortcut::activated, this, [this] { setPresentation(false); });
+        for (const auto key : {Qt::Key_Left, Qt::Key_Right, Qt::Key_PageUp, Qt::Key_PageDown}) {
+            auto *shortcut = new QShortcut(QKeySequence(key), this);
+            shortcut->setEnabled(false);
+            connect(shortcut, &QShortcut::activated, this, [this, key] {
+                step(key == Qt::Key_Left || key == Qt::Key_PageUp ? -1 : 1);
+            });
+            presentationNavigation_.append(shortcut);
+        }
         auto *scrollMenu = viewMenu->addMenu(QString());
         localize(scrollMenu, &QMenu::setTitle, "Scrolling");
         auto *scrollModes = new QActionGroup(this);
@@ -846,6 +1250,15 @@ public:
         toolbar->addAction(save_);
         toolbar->addAction(saveAs_);
         toolbar->addSeparator();
+        editTextTool_ = toolbar->addAction(QString());
+        editTextTool_->setCheckable(true);
+        localize(editTextTool_, &QAction::setText, "Text Editing");
+        connect(editTextTool_, &QAction::toggled, this, [this](bool on) {
+            sync();
+            if (on)
+                statusBar()->showMessage(uiText("Double-click to edit. Drag text to move it. Drag around scan text to replace it."), 8000);
+        });
+        toolbar->addSeparator();
         previous_ = toolbar->addAction(QString(), this, [this] { step(-1); });
         next_ = toolbar->addAction(QString(), this, [this] { step(1); });
         localize(previous_, &QAction::setText, "‹ Previous");
@@ -904,7 +1317,7 @@ public:
         localize(nextMatch_, &QAction::setText, "Next Match");
         previousMatch_->setShortcut(QKeySequence(QStringLiteral("Shift+F3")));
         nextMatch_->setShortcut(QKeySequence(QStringLiteral("F3")));
-        auto *closeSearch = searchBar_->addAction(QString(), this, [this] {
+        closeSearch_ = searchBar_->addAction(QString(), this, [this] {
             searchOpen_ = false;
             if (auto *view = current()) {
                 view->setSearchQuery({});
@@ -912,8 +1325,8 @@ public:
             }
             syncSearch();
         });
-        localize(closeSearch, &QAction::setText, "Close Search");
-        closeSearch->setShortcut(QKeySequence(Qt::Key_Escape));
+        localize(closeSearch_, &QAction::setText, "Close Search");
+        closeSearch_->setShortcut(QKeySequence(Qt::Key_Escape));
         connect(searchField_, &QLineEdit::textChanged, this, [this](const QString &query) {
             if (auto *view = current())
                 view->setSearchQuery(query);
@@ -962,7 +1375,7 @@ public:
         const QString canonical = info.canonicalFilePath();
         const QString absolute = canonical.isEmpty() ? info.absoluteFilePath() : canonical;
         for (int index = 0; index < tabs_->count(); ++index) {
-            if (tabs_->tabToolTip(index).compare(absolute, Qt::CaseInsensitive) == 0) {
+            if (sameDocumentPath(tabs_->tabToolTip(index), absolute)) {
                 tabs_->setCurrentIndex(index);
                 rememberFile(absolute);
                 return;
@@ -986,6 +1399,25 @@ public:
             return;
         }
         auto *view = new DocumentView(std::move(document), [this] { sync(); });
+        view->editTextAt = [this, view](int page, int index, QPointF position) {
+            if (!presenting_)
+                editPageText(*view, page, index, false, position);
+        };
+        view->moveTextAt = [this, view](int page, int index, QPointF delta) {
+            QString error;
+            auto working = view->document().reopen(error);
+            if (!working || !working->moveTextObject(page, index, delta, error)) {
+                QMessageBox::warning(this, uiText("Move Text"), error);
+                return;
+            }
+            inspectedPage_ = -1;
+            view->setEditedDocument(std::move(working));
+            if (inspectedPage_ == page)
+                inspector_->selectObject(index);
+        };
+        view->replaceScanAt = [this, view](int page, QRectF region) {
+            editPageText(*view, page, -1, false, {}, region);
+        };
         QString label = info.fileName();
         label.replace('&', QStringLiteral("&&"));
         const int index = tabs_->addTab(view, label);
@@ -1014,6 +1446,10 @@ protected:
             }
         }
         QMainWindow::closeEvent(event);
+        if (event->isAccepted()) {
+            settings_.setValue("window/geometry", presenting_ ? geometryBeforePresentation_ : saveGeometry());
+            settings_.setValue("window/minimized", isMinimized());
+        }
     }
 
     void dragEnterEvent(QDragEnterEvent *event) override
@@ -1038,37 +1474,206 @@ private:
         auto *view = inspectedView_.data();
         if (!view || objectIndex < 0 || inspectedPage_ != view->page() - 1)
             return;
-        const int page = inspectedPage_;
-        const QString title = remove ? uiText("Delete Text") : uiText("Edit Text…");
-        std::optional<QString> replacement;
-        if (!remove) {
-            const auto info = view->document().textObject(page, objectIndex);
-            if (!info)
-                return;
-            bool accepted = false;
-            const QString label = info->fontName.isEmpty()
-                ? uiText("Text") : uiText("Text in %1").arg(info->fontName);
-            const QString edited = QInputDialog::getText(this, title, label, QLineEdit::Normal,
-                                                         info->text, &accepted);
-            if (!accepted || edited == info->text)
-                return;
-            replacement = edited;
-        }
+        editPageText(*view, inspectedPage_, objectIndex, remove);
+    }
 
-        QString error, substitute;
-        auto working = view->document().reopen(error);
-        if (!working || !working->changeTextObject(page, objectIndex, replacement, substitute, error)) {
-            QMessageBox::warning(this, title, error);
+    void editPageText(DocumentView &view, int page, int index, bool remove, QPointF position = {},
+                      QRectF scanRegion = {})
+    {
+        const bool insert = index < 0;
+        const bool scan = !scanRegion.isEmpty();
+        const auto info = insert ? std::optional<PdfTextInfo>{} : view.document().textObject(page, index);
+        if (!insert && !info)
+            return;
+        const bool ocr = info && info->invisible;
+        const QString title = scan ? uiText("Replace Scan Text") : remove ? uiText("Delete Text")
+                              : insert ? uiText("Add Text Here…")
+                              : ocr ? uiText("Correct OCR Text…") : uiText("Edit Text…");
+        auto commit = [this, &view, page, index, remove, position, scanRegion, scan, insert, ocr, title](const std::optional<QString> &replacement, const PdfTextStyle &style) {
+            QString error, substitute;
+            auto working = view.document().reopen(error);
+            if (!working || !(scan ? working->replaceScanText(page, scanRegion, *replacement, style, error)
+                : insert ? working->addTextObject(page, position, *replacement, style, error)
+                         : working->changeTextObject(page, index, replacement, substitute, error, style))) {
+                QMessageBox::warning(this, title, error);
+                return;
+            }
+            const QString status = scan ? uiText("Scan text replaced")
+                : remove ? uiText("Text object deleted") : insert ? uiText("Text added")
+                : ocr ? uiText("OCR text corrected") : substitute.isEmpty() ? uiText("Text edited with the original font")
+                : uiText("Text edited using %1").arg(substitute);
+            auto finish = [this, &view, status, page, index, remove, insert](std::unique_ptr<PdfDocument> edited) {
+                inspectedPage_ = -1;
+                view.setEditedDocument(std::move(edited));
+                if (!remove && !insert && inspectedPage_ == page)
+                    inspector_->selectObject(index);
+                statusBar()->showMessage(status, 5000);
+            };
+            if (scan) {
+                const QImage patch = renderScanPatch(*working, page, scanRegion);
+                if (patch.isNull()) {
+                    QMessageBox::warning(this, title, uiText("Could not display the page"));
+                    return;
+                }
+                auto pending = std::make_shared<std::unique_ptr<PdfDocument>>(std::move(working));
+                view.showInlineScanPreview(patch, [finish, pending] {
+                    if (*pending)
+                        finish(std::move(*pending));
+                });
+            } else {
+                finish(std::move(working));
+            }
+        };
+        if (remove) {
+            commit(std::nullopt, {});
             return;
         }
-        inspectedPage_ = -1;
-        view->setEditedDocument(std::move(working));
-        if (replacement)
-            inspector_->selectObject(objectIndex);
-        const QString status = remove ? uiText("Text object deleted")
-            : substitute.isEmpty() ? uiText("Text edited with the original font")
-                                   : uiText("Text edited using %1").arg(substitute);
-        statusBar()->showMessage(status, 5000);
+
+        const QSizeF pageSize = view.document().pageSize(page);
+        const double initialSize = scan ? qMax(1.0, scanRegion.height() * pageSize.height() * 0.72)
+                                       : info && info->pointSize > 0 ? info->pointSize : 12;
+        QRectF bounds = scan ? scanRegion : QRectF(position.x(), position.y() - initialSize / qMax(1.0, pageSize.height()),
+                                                   0.01, initialSize / qMax(1.0, pageSize.height()));
+        QStringList scanWords;
+        if (scan || info) {
+            for (const auto &entry : view.document().pageObjects(page)) {
+                if (scan && entry.invisibleText && entry.pageObjectIndex >= 0 &&
+                    scanRegion.contains(entry.outline.boundingRect().center())) {
+                    if (const auto word = view.document().textObject(page, entry.pageObjectIndex))
+                        scanWords.append(word->text);
+                } else if (info && entry.pageObjectIndex == index) {
+                    bounds = entry.outline.boundingRect();
+                    break;
+                }
+            }
+        }
+        const QString initialText = scan ? scanWords.join(' ') : info ? info->text : QString();
+        auto *field = new QLineEdit(initialText, view.viewport());
+        field->setObjectName(QStringLiteral("inlinePdfText"));
+        field->setAccessibleName(title);
+        field->setTextMargins(1, 0, 1, 0);
+        auto *controls = new QFrame(view.viewport());
+        controls->setObjectName(QStringLiteral("inlinePdfTextControls"));
+        controls->setFrameShape(QFrame::StyledPanel);
+        controls->setAutoFillBackground(true);
+        auto *bar = new QHBoxLayout(controls);
+        bar->setContentsMargins(4, 3, 4, 3);
+        bar->setSpacing(4);
+
+        auto style = std::make_shared<PdfTextStyle>();
+        QDoubleSpinBox *size = nullptr;
+        if (ocr) {
+            bar->addWidget(new QLabel(uiText("Searchable text"), controls));
+        } else {
+            const auto installed = QFontDatabase::families();
+            QString family = info ? info->fontName : QString();
+            if (family.isEmpty()) {
+                family = field->font().family();
+                for (const auto &candidate : {QStringLiteral("Arial"), QStringLiteral("DejaVu Sans"),
+                                              QStringLiteral("Liberation Sans")}) {
+                    if (installed.contains(candidate)) {
+                        family = candidate;
+                        break;
+                    }
+                }
+            }
+            field->setFont(QFont(family));
+            if (insert)
+                style->family = family;
+            auto *font = new QPushButton(uiText("Font"), controls);
+            font->setToolTip(family);
+            bar->addWidget(font);
+            size = new QDoubleSpinBox(controls);
+            size->setRange(0.01, 4096);
+            size->setDecimals(2);
+            size->setValue(initialSize);
+            size->setAccessibleName(uiText("Size (pt)"));
+            size->setToolTip(uiText("Size (pt)"));
+            bar->addWidget(size);
+            connect(size, &QDoubleSpinBox::valueChanged, field, [&view](double value) {
+                view.setInlinePointSize(value);
+            });
+            connect(font, &QPushButton::clicked, field, [=, &view] {
+                QFont current = field->font();
+                current.setPointSizeF(size->value());
+                bool accepted = false;
+                const QFont chosen = QFontDialog::getFont(&accepted, current, controls, uiText("Font"),
+                                                          QFontDialog::ScalableFonts);
+                if (!accepted)
+                    return;
+                style->family = chosen.family();
+                style->bold = chosen.bold();
+                style->italic = chosen.italic();
+                font->setToolTip(chosen.family());
+                field->setFont(chosen);
+                size->setValue(chosen.pointSizeF());
+                view.setInlinePointSize(size->value());
+                field->setFocus();
+            });
+            auto *color = new QPushButton(uiText("Color"), controls);
+            color->setObjectName(QStringLiteral("inlinePdfTextColor"));
+            bar->addWidget(color);
+            const QColor initialColor = info && info->color.isValid() ? info->color : QColor(Qt::black);
+            const auto updateColor = [field, color](const QColor &value) {
+                const bool bright = qGray(value.rgb()) >= 150;
+                const QString rgb = value.name();
+                // Set both foreground roles explicitly because the theme uses a stylesheet.
+                field->setStyleSheet(QStringLiteral(
+                    "QLineEdit#inlinePdfText { color: %1; selection-color: %1; "
+                    "background-color: %2; selection-background-color: %3; }")
+                    .arg(rgb, bright ? QStringLiteral("#20242a") : QStringLiteral("#ffffff"),
+                         bright ? QStringLiteral("#334b66") : QStringLiteral("#dceaff")));
+                color->setToolTip(rgb);
+            };
+            updateColor(initialColor);
+            connect(color, &QPushButton::clicked, field, [=] {
+                const QColor chosen = QColorDialog::getColor(style->color.isValid() ? style->color : initialColor,
+                                                              controls, uiText("Choose Color…"));
+                if (!chosen.isValid())
+                    return;
+                style->color = chosen;
+                updateColor(chosen);
+                field->setFocus();
+            });
+        }
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, controls);
+        bar->addWidget(buttons);
+        auto *apply = buttons->button(QDialogButtonBox::Ok);
+        const double displayedSize = size ? size->value() : initialSize;
+        auto submit = [=, &view] {
+            const QString edited = field->text();
+            if (edited.trimmed().isEmpty())
+                return;
+            if (size && (insert || size->value() != displayedSize))
+                style->pointSize = size->value();
+            else
+                style->pointSize = 0;
+            if (info && edited == initialText && style->family.isEmpty() && style->pointSize <= 0 &&
+                !style->color.isValid()) {
+                view.closeInlineEditor();
+                return;
+            }
+            commit(edited, *style);
+        };
+        auto updateApply = [=] { apply->setEnabled(!field->text().trimmed().isEmpty()); };
+        connect(field, &QLineEdit::textChanged, controls, updateApply);
+        connect(field, &QLineEdit::returnPressed, controls, submit);
+        connect(buttons, &QDialogButtonBox::accepted, field, submit);
+        connect(buttons, &QDialogButtonBox::rejected, field, [&view] { view.closeInlineEditor(); });
+        updateApply();
+        const auto caret = info && !position.isNull() ? std::optional<QPointF>(position) : std::nullopt;
+        view.showInlineEditor(page, bounds, field, controls, initialSize, caret);
+    }
+
+    QImage renderScanPatch(const PdfDocument &document, int page, const QRectF &region) const
+    {
+        const QSize pixels = document.pageSize(page).scaled(1800, 1800, Qt::KeepAspectRatio).toSize();
+        if (pixels.isEmpty())
+            return {};
+        const QRect crop = QRectF(region.x() * pixels.width(), region.y() * pixels.height(),
+                                 region.width() * pixels.width(), region.height() * pixels.height()).toAlignedRect();
+        const QImage rendered = document.render(page, pixels);
+        return rendered.isNull() ? QImage() : rendered.copy(crop);
     }
 
     bool saveDocument(DocumentView &view, bool saveAs)
@@ -1093,7 +1698,7 @@ private:
 
         for (int i = 0; i < tabs_->count(); ++i) {
             const auto *other = documentAt(i);
-            if (other && other != &view && other->document().path().compare(path, Qt::CaseInsensitive) == 0) {
+            if (other && other != &view && sameDocumentPath(other->document().path(), path)) {
                 QMessageBox::warning(this, title, uiText("This PDF is already open in another tab."));
                 return false;
             }
@@ -1113,7 +1718,7 @@ private:
         }
         view.markEditsSaved(path);
         updateTabName(view);
-        if (path.compare(original, Qt::CaseInsensitive) != 0)
+        if (!sameDocumentPath(path, original))
             rememberFile(path);
         statusBar()->showMessage(uiText("Saved to %1").arg(QDir::toNativeSeparators(path)), 5000);
         return true;
@@ -1151,7 +1756,8 @@ private:
         dialog.setWindowTitle(uiText("About %1").arg(name));
         dialog.setIconPixmap(QApplication::windowIcon().pixmap(QSize(64, 64), devicePixelRatioF()));
         dialog.setTextFormat(Qt::RichText);
-        dialog.setText(QStringLiteral("<b>%1</b><br>%2").arg(name, uiText("PDF document viewer")));
+        dialog.setText(QStringLiteral("<b>%1 %2</b><br>%3")
+                           .arg(name, QCoreApplication::applicationVersion(), uiText("PDF document viewer")));
         dialog.setInformativeText(QStringLiteral("%1 <a href=\"mailto:%2\">%2</a>")
                                   .arg(uiText("Contact"), email));
         dialog.setTextInteractionFlags(Qt::TextBrowserInteraction | Qt::TextSelectableByMouse);
@@ -1219,7 +1825,7 @@ private:
 
     void rememberFile(const QString &path)
     {
-        recentFiles_.removeIf([&path](const QString &entry) { return entry.compare(path, Qt::CaseInsensitive) == 0; });
+        recentFiles_.removeIf([&path](const QString &entry) { return sameDocumentPath(entry, path); });
         recentFiles_.prepend(path);
         if (recentFiles_.size() > RecentLimit)
             recentFiles_.removeLast();
@@ -1286,7 +1892,8 @@ private:
     {
         const QSignalBlocker blocker(searchField_);
         auto *view = current();
-        const bool visible = searchOpen_ && view;
+        const bool visible = searchOpen_ && view && !presenting_;
+        closeSearch_->setEnabled(visible);
         if (view)
             view->setSearchHighlightVisible(visible);
         searchBar_->setVisible(visible);
@@ -1318,23 +1925,65 @@ private:
         inspector_->showPage(view ? &view->document() : nullptr, page);
     }
 
+    void setPresentation(bool enabled)
+    {
+        if (enabled == presenting_ || (enabled && !current()))
+            return;
+        presenting_ = enabled;
+        presentation_->setChecked(enabled);
+        exitPresentation_->setEnabled(enabled);
+        for (auto *shortcut : presentationNavigation_)
+            shortcut->setEnabled(enabled);
+        if (enabled) {
+            presentationView_ = current();
+            wasMaximized_ = isMaximized();
+            geometryBeforePresentation_ = saveGeometry();
+            restoreInspector_ = !inspector_->isHidden();
+            inspector_->hide();
+            menuBar()->hide();
+            tabs_->tabBar()->hide();
+            sync();
+            showFullScreen();
+        } else {
+            presentationView_.clear();
+            if (wasMaximized_)
+                showMaximized();
+            else
+                showNormal();
+            menuBar()->show();
+            tabs_->tabBar()->show();
+            inspector_->setVisible(restoreInspector_);
+            sync();
+        }
+        if (auto *view = current())
+            view->setFocus();
+    }
+
     void sync()
     {
         auto *view = current();
+        if (presenting_ && view != presentationView_) {
+            setPresentation(false);
+            return;
+        }
         const QSignalBlocker pageBlocker(page_);
         const QSignalBlocker zoomBlocker(zoom_);
-        documentBar_->setVisible(view != nullptr);
-        statusBar()->setVisible(view != nullptr);
-        if (view)
+        documentBar_->setVisible(view && !presenting_);
+        statusBar()->setVisible(view && !presenting_);
+        presentation_->setEnabled(view);
+        if (view) {
             view->setContinuous(continuous_);
-        close_->setEnabled(view);
+            view->setTextTool(!presenting_ && editTextTool_->isChecked());
+        }
+        close_->setEnabled(view && !presenting_);
         copyText_->setEnabled(view && view->hasSelection());
-        findText_->setEnabled(view);
+        findText_->setEnabled(view && !presenting_);
         exportText_->setEnabled(view);
         recognize_->setEnabled(view);
         undoEdit_->setEnabled(view && view->canUndoEdit());
         save_->setEnabled(view && view->hasUnsavedEdits());
         saveAs_->setEnabled(view);
+        print_->setEnabled(view);
         if (view) {
             updateTabName(*view);
             tabs_->tabBar()->setTabTextColor(tabs_->currentIndex(),
@@ -1400,6 +2049,7 @@ private:
     QMenu *recentMenu_;
     WelcomePage *welcome_;
     QToolBar *documentBar_;
+    QAction *editTextTool_;
     QAction *openAction_;
     QAction *inspectorAction_;
     QTabWidget *tabs_;
@@ -1408,6 +2058,16 @@ private:
     QAction *recognize_;
     QAction *save_;
     QAction *saveAs_;
+    QAction *print_;
+    QAction *presentation_;
+    QAction *closeSearch_;
+    QShortcut *exitPresentation_;
+    QList<QShortcut *> presentationNavigation_;
+    QPointer<DocumentView> presentationView_;
+    bool presenting_ = false;
+    bool wasMaximized_ = false;
+    QByteArray geometryBeforePresentation_;
+    bool restoreInspector_ = false;
     QAction *undoEdit_;
     QAction *previous_;
     QAction *next_;
@@ -1438,9 +2098,20 @@ struct PdfiumLibrary
 
 int main(int argc, char *argv[])
 {
+#ifdef Q_OS_LINUX
+    // WSLg's Wayland server can send a 0x0 maximized configure on leaving fullscreen.
+    // Prefer XWayland there, while honoring an explicit Qt platform selection.
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") &&
+        !qEnvironmentVariableIsEmpty("WSL_DISTRO_NAME") &&
+        !qEnvironmentVariableIsEmpty("DISPLAY") &&
+        QDir(QStringLiteral("/mnt/wslg")).exists()) {
+        qputenv("QT_QPA_PLATFORM", "xcb;wayland");
+    }
+#endif
     QApplication app(argc, argv);
     app.setOrganizationName(QStringLiteral("SolarPdf"));
     app.setApplicationName(QStringLiteral("SolarPdf"));
+    app.setApplicationVersion(QStringLiteral(SOLARPDF_VERSION));
     app.setWindowIcon(QIcon(QStringLiteral(":/assets/SolarPdf.png")));
     QSettings settings;
     const QSettings previous(QStringLiteral("QtPdfViewer"), QStringLiteral("PdfViewer"));

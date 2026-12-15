@@ -1,20 +1,23 @@
 #include "ocr.h"
 
 #include <QCoreApplication>
-#include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QProcess>
+#ifdef Q_OS_WIN
 #include <windows.h>
+#endif
 
 bool recognizePage(const QImage &image, int dpi, const std::function<bool()> &cancelled,
                    OcrResult &result, QString &error)
 {
     const auto tr = [](const char *source) { return QCoreApplication::translate("SolarPdf", source); };
-    const QString root = QStringLiteral(SOLARPDF_TESSERACT_ROOT);
-    const QString data = root + QStringLiteral("/share/tessdata");
-    if (!QFileInfo::exists(data + QStringLiteral("/eng.traineddata")) ||
-        !QFileInfo::exists(data + QStringLiteral("/rus.traineddata"))) {
+    const auto appDir = QCoreApplication::applicationDirPath();
+    const auto localData = appDir + QStringLiteral("/tessdata");
+    const QString defaultData = QFileInfo(localData).isDir() ? localData : QStringLiteral(SOLARPDF_TESSDATA_DIR);
+    const QString data = qEnvironmentVariable("TESSDATA_PREFIX", defaultData);
+    if (!data.isEmpty() && (!QFileInfo::exists(data + QStringLiteral("/eng.traineddata")) ||
+                           !QFileInfo::exists(data + QStringLiteral("/rus.traineddata")))) {
         error = tr("Tesseract language data for English and Russian was not found.");
         return false;
     }
@@ -25,14 +28,13 @@ bool recognizePage(const QImage &image, int dpi, const std::function<bool()> &ca
         return false;
     }
     QProcess worker;
-    auto env = QProcessEnvironment::systemEnvironment();
-    env.insert(QStringLiteral("PATH"), QDir::toNativeSeparators(root + QStringLiteral("/bin"))
-                                      + ';' + env.value(QStringLiteral("PATH")));
-    worker.setProcessEnvironment(env);
+    const QString workerPath = appDir + QStringLiteral("/" SOLARPDF_OCR_HELPER);
+#ifdef Q_OS_WIN
     worker.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *arguments) {
         arguments->flags |= CREATE_NO_WINDOW;
     });
-    worker.start(QCoreApplication::applicationDirPath() + QStringLiteral("/SolarPdfOcr.exe"),
+#endif
+    worker.start(workerPath,
                  {QString::number(gray.width()), QString::number(gray.height()),
                   QString::number(gray.bytesPerLine()), QString::number(dpi), data});
     if (!worker.waitForStarted(5000)) {
@@ -55,7 +57,8 @@ bool recognizePage(const QImage &image, int dpi, const std::function<bool()> &ca
     }
     const QByteArray output = worker.readAllStandardOutput();
     if (worker.exitStatus() != QProcess::NormalExit || worker.exitCode() != 0 || output.isEmpty()) {
-        error = tr("Tesseract could not recognize the page.");
+        error = worker.exitCode() == 3 ? tr("Tesseract language data for English and Russian was not found.")
+                                       : tr("Tesseract could not recognize the page.");
         const QString details = QString::fromUtf8(worker.readAllStandardError()).trimmed();
         if (!details.isEmpty())
             error += QStringLiteral("\n\n") + details;

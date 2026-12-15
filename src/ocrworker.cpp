@@ -1,7 +1,9 @@
 #include <tesseract/baseapi.h>
 
+#ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#endif
 #include <iostream>
 #include <memory>
 #include <string>
@@ -33,13 +35,15 @@ int main(int argc, char **argv)
         stride < width || stride > width + 3 || dpi < 1 || dpi > 300)
         return 2;
 
+#ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
+#endif
     std::vector<unsigned char> pixels(stride * height);
     if (!std::cin.read(reinterpret_cast<char *>(pixels.data()), pixels.size()))
         return 2;
 
     tesseract::TessBaseAPI api;
-    if (api.Init(argv[5], "eng+rus", tesseract::OEM_LSTM_ONLY) != 0)
+    if (api.Init(argv[5][0] ? argv[5] : nullptr, "eng+rus", tesseract::OEM_LSTM_ONLY) != 0)
         return 3;
     std::vector<std::string> languages;
     api.GetLoadedLanguagesAsVector(&languages);

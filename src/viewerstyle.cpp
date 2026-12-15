@@ -172,6 +172,18 @@ void applyViewerStyle(QWidget &window, bool dark)
         #recentClear { background: transparent; color: @secondary; }
         #recentClear:hover { background: @hover; color: @text; }
     )");
+    if (!dark) {
+        style += QStringLiteral(R"(
+            #welcomeHero { background: @base; border-color: @line; }
+            #welcomeTitle { color: @text; }
+            #welcomeHint { color: @secondary; }
+            #welcomeShortcut { color: @secondary; background: @surface; border-color: @line; }
+            #welcomeOpen { background: @selection; color: @text; border-color: @line; }
+            #welcomeOpen:hover { background: @hover; }
+            #welcomeOpen:pressed { background: @surface; }
+            #welcomeOpen:focus { border-color: @accent; }
+        )");
+    }
     style.replace("@surface", QLatin1String(c.surface)).replace("@base", QLatin1String(c.base))
          .replace("@canvas", QLatin1String(c.canvas)).replace("@input", QLatin1String(c.input))
          .replace("@hover", QLatin1String(c.hover)).replace("@line", QLatin1String(c.line))

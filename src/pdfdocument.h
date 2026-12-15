@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ocr.h"
+#include <QColor>
 #include <QFile>
 #include <QImage>
 #include <QSizeF>
@@ -25,6 +26,17 @@ struct PdfPageObject {
 struct PdfTextInfo {
     QString text;
     QString fontName;
+    double pointSize = 0;
+    bool invisible = false;
+    QColor color;
+};
+
+struct PdfTextStyle {
+    QString family;
+    double pointSize = 0;
+    bool bold = false;
+    bool italic = false;
+    QColor color;
 };
 
 struct PdfTextRange {
@@ -74,7 +86,12 @@ public:
     QList<PdfPageObject> pageObjects(int index) const;
     std::optional<PdfTextInfo> textObject(int pageIndex, int objectIndex) const;
     bool changeTextObject(int pageIndex, int objectIndex, const std::optional<QString> &replacement,
-                          QString &substituteFamily, QString &error);
+                          QString &substituteFamily, QString &error, const PdfTextStyle &style = {});
+    bool addTextObject(int pageIndex, QPointF position, const QString &text, const PdfTextStyle &style,
+                       QString &error, QRectF fitRegion = {});
+    bool moveTextObject(int pageIndex, int index, QPointF delta, QString &error);
+    bool replaceScanText(int pageIndex, const QRectF &region, const QString &text,
+                         const PdfTextStyle &style, QString &error);
     QImage render(int index, const QSize &pixelSize) const;
 
 private:
