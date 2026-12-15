@@ -8,7 +8,7 @@ SolarPdf is a cross-platform PDF editor and viewer for Windows, Linux, and macOS
 
 | PDF object inspector | In-place text editing |
 | --- | --- |
-| ![The dark theme with a selected vector object highlighted on the page](docs/screenshots/inspector.png) | ![Text editing controls directly on the PDF page](docs/screenshots/text-editing.png) |
+| ![The dark theme with a selected vector object highlighted on the page](docs/screenshots/inspector.png) | ![Text editing controls directly on the PDF page in the dark theme](docs/screenshots/text-editing.png) |
 
 ## Features
 
@@ -70,7 +70,3 @@ open build/SolarPdf.app
 ```
 
 The Linux and macOS commands build for the development machine using locally installed libraries. Distribution packages need to include or declare those dependencies. On all platforms, `TESSDATA_PREFIX` overrides the language data directory. When it is unset, SolarPdf looks for `tessdata` beside the application executable.
-
-## Contact
-
-[aleks.twin@gmail.com](mailto:aleks.twin@gmail.com)
