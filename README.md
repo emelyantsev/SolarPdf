@@ -8,7 +8,7 @@ SolarPdf is a cross-platform PDF editor and viewer for Windows, Linux, and macOS
 
 | PDF object inspector | In-place text editing |
 | --- | --- |
-| ![The dark theme with a selected vector object highlighted on the page](docs/screenshots/inspector.png) | ![Text editing controls directly on the PDF page in the dark theme](docs/screenshots/text-editing.png) |
+| ![The dark theme with a selected vector object highlighted on the page](docs/screenshots/inspector.png) | ![Text editing controls directly on the PDF page in the dark theme](docs/screenshots/text-editing-dark.png) |
 
 ## Features
 
