@@ -1,51 +1,51 @@
 # SolarPdf 0.1.0
 
-SolarPdf — кроссплатформенный редактор PDF для Windows, Linux и macOS на C++17, Qt Widgets 6.8 и PDFium.
+SolarPdf is a cross-platform PDF editor and viewer for Windows, Linux, and macOS. It is built with C++17, Qt Widgets 6.8, and PDFium.
 
-![Стартовая вкладка SolarPdf в светлой теме](docs/screenshots/start.png)
+![SolarPdf start tab with recent documents in the light theme](docs/screenshots/start.png)
 
-| Инспектор объектов | Редактирование на странице |
+| PDF object inspector | In-place text editing |
 | --- | --- |
-| ![Документ и инспектор в тёмной теме](docs/screenshots/inspector.png) | ![Поле редактирования текста и панель шрифта поверх PDF](docs/screenshots/text-editing.png) |
+| ![The dark theme with a selected vector object highlighted on the page](docs/screenshots/inspector.png) | ![Text editing controls directly on the PDF page](docs/screenshots/text-editing.png) |
 
-## Возможности
+## Features
 
-- **Просмотр.** Несколько документов во вкладках, недавние файлы, дискретная и непрерывная прокрутка, масштаб 25–400% и подгонка по странице или ширине. Для презентации нажмите `F11`, для возврата — `Esc`.
-- **Поиск и копирование.** `Ctrl+F` открывает поиск. Встроенный текст и текст после OCR можно выделить мышью и скопировать.
-- **Распознавание.** «Файл → Распознать текст (OCR)…» локально добавляет невидимый слой Tesseract на страницы без встроенного текста. Доступны русский и английский. «Экспорт текста в TXT…» сохраняет текст в UTF-8.
-- **Инспектор PDF.** «Вид → Инспектор объектов PDF» показывает объекты текущей страницы. Выбор строки подсвечивает объект. Вложенные формы можно раскрыть, а текстовые объекты верхнего уровня — изменить или удалить.
-- **Печать.** «Файл → Печать…» открывает системный диалог и печатает текущую версию документа, включая правки во вкладке.
-- **Интерфейс.** Светлая, тёмная и системная темы, русский и английский языки. SolarPdf запоминает недавние файлы, размеры и состояние окна.
+- **Viewing.** Open multiple PDFs in tabs, switch between single-page and continuous scrolling, and zoom from 25% to 400% or fit the page or width. Press `F11` for presentation mode and `Esc` to exit.
+- **Search and copy.** Press `Ctrl+F` to search the current document. Select and copy both embedded and recognized text.
+- **OCR and export.** **File → Recognize Text (OCR)…** runs Tesseract locally in English and Russian and adds an invisible text layer to pages without embedded text. **Export Text to TXT…** writes UTF-8 text.
+- **PDF object inspector.** **View → PDF Object Inspector** lists objects on the current page and highlights the selected object. Expand nested forms to inspect their contents, or edit and delete top-level text objects.
+- **Printing.** **File → Print…** opens the system print dialog and includes any unsaved edits in the current tab.
+- **Interface.** Light, dark, and system themes, with English and Russian translations. SolarPdf remembers recent files and the window size and state.
 
-### Редактирование текста
+### Editing text
 
-Включите **«Редактирование текста»** на панели инструментов.
+Turn on **Text Editing** in the toolbar.
 
-- Дважды щёлкните по тексту для правки на месте. SolarPdf старается сохранить исходный шрифт, а при необходимости предлагает замену. В панели рядом можно настроить шрифт, начертание, размер и цвет. `Enter` применяет правку, `Esc` отменяет ввод.
-- Перетащите видимый текстовый объект, чтобы переместить его. Дважды щёлкните по пустому месту, чтобы вставить однострочный текст.
-- Дважды щёлкните по невидимому тексту OCR, чтобы исправить его для поиска и копирования. Чтобы заменить видимую надпись на скане, обведите её с небольшим запасом фона. Проверьте предпросмотр на странице и нажмите «Применить». Восстановление фона рассчитано на однотонную бумагу и плавные переходы цвета.
+- Double-click text to edit it in place. SolarPdf keeps the original font when it supports the new text and looks for a compatible substitute when needed. Use the controls beside the text to change the font, style, size, or color. Press `Enter` to apply the edit or `Esc` to cancel.
+- Drag a visible text object to move it. Double-click an empty area to add a line of text.
+- Double-click invisible OCR text to correct what search and copy return. To replace a visible word in a scan, drag a rectangle around it, leaving a narrow margin of background. Review the result on the page and click **Apply**. Background restoration works best on solid colors and smooth gradients.
 
-Звёздочка на вкладке означает несохранённые изменения. `Ctrl+Z` отменяет последнее изменение, `Ctrl+S` сохраняет документ, `Ctrl+Shift+S` открывает «Сохранить как…». В macOS для стандартных сочетаний используется `⌘`.
+An asterisk on the tab marks unsaved changes. Press `Ctrl+Z` to undo the last edit, `Ctrl+S` to save, or `Ctrl+Shift+S` to save as a new file. On macOS, standard shortcuts use `⌘`.
 
-## Сборка
+## Building from source
 
-Нужны CMake 3.22+, компилятор C++17, Qt 6.8 с Widgets, Print Support и Linguist Tools, SDK PDFium и Tesseract 5. Qt и PDFium должны быть собраны под целевую архитектуру.
+You need CMake 3.22 or later, a C++17 compiler, Qt 6.8 with Widgets, Print Support, and Linguist Tools, the PDFium SDK, and Tesseract 5. Use Qt and PDFium builds that match the target architecture.
 
 ### Windows x64
 
-Запустите из терминала Visual Studio 2022 в корне проекта. `TESSERACT_ROOT` указывает на SDK Tesseract с совместимыми `g++` и `objdump` в каталоге `bin`.
+Run these commands from a Visual Studio 2022 developer terminal in the repository root. Set `TESSERACT_ROOT` to a Tesseract SDK with compatible `g++` and `objdump` executables in its `bin` directory.
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DTESSERACT_ROOT="<путь-к-SDK-Tesseract>"
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DTESSERACT_ROOT="<path-to-tesseract-sdk>"
 cmake --build build --config Release
 .\build\Release\SolarPdf.exe
 ```
 
-Пути к Qt и PDFium задаются параметрами `Qt6_DIR` и `PDFium_DIR`. Сборка размещает рядом с приложением Qt, PDFium, OCR-помощник и его DLL, а также `tessdata/eng.traineddata` и `tessdata/rus.traineddata`. Если модели лежат отдельно от SDK, укажите их каталог через `-DTESSDATA_DIR=...`. Для запуска нужен Microsoft Visual C++ Redistributable x64.
+Set `Qt6_DIR` and `PDFium_DIR` if CMake needs help finding Qt and PDFium. The build copies the runtime libraries, the OCR helper and its DLLs, and `tessdata/eng.traineddata` and `tessdata/rus.traineddata` beside the application. If the models live outside the SDK, pass their directory as `-DTESSDATA_DIR=...`. The application requires the Microsoft Visual C++ Redistributable for x64.
 
 ### Linux
 
-Пример для Ubuntu с отдельно установленными SDK Qt и PDFium.
+This example uses Ubuntu with the Qt and PDFium SDKs installed separately.
 
 ```sh
 sudo apt install build-essential cmake pkg-config libtesseract-dev tesseract-ocr-eng tesseract-ocr-rus libfontconfig1-dev fonts-liberation
@@ -57,7 +57,7 @@ cmake --build build --parallel
 
 ### macOS
 
-Установите Xcode Command Line Tools, Qt и PDFium, затем выполните:
+Install the Xcode Command Line Tools, Qt, and PDFium before building.
 
 ```sh
 brew install cmake pkgconf tesseract tesseract-lang
@@ -67,6 +67,8 @@ cmake --build build --parallel
 open build/SolarPdf.app
 ```
 
-На Linux и macOS команды создают сборку для машины разработки с локально установленными библиотеками. Для доставки нужны отдельные пакеты с зависимостями. На всех платформах SolarPdf ищет модели в `tessdata` рядом с приложением или по пути из `TESSDATA_PREFIX`, если он задан.
+The Linux and macOS commands build for the development machine using locally installed libraries. Distribution packages need to include or declare those dependencies. On all platforms, `TESSDATA_PREFIX` overrides the language data directory. When it is unset, SolarPdf looks for `tessdata` beside the application executable.
 
-Контакт проекта — [aleks.twin@gmail.com](mailto:aleks.twin@gmail.com).
+## Contact
+
+[aleks.twin@gmail.com](mailto:aleks.twin@gmail.com)
