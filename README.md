@@ -1,8 +1,10 @@
-# SolarPdf 0.1.0
+# SolarPdf
 
 SolarPdf is a cross-platform PDF editor and viewer for Windows, Linux, and macOS. It is built with C++17, Qt Widgets 6.8, and PDFium.
 
-![SolarPdf start tab with recent documents in the light theme](docs/screenshots/start.png)
+| Start page | Search after OCR |
+| --- | --- |
+| ![SolarPdf start tab with recent documents in the light theme](docs/screenshots/start.png) | ![Search highlights text recognized by Tesseract on a scanned page](docs/screenshots/ocr.png) |
 
 | PDF object inspector | In-place text editing |
 | --- | --- |
